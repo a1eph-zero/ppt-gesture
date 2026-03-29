@@ -26,6 +26,7 @@ from mediapipe.tasks.python import vision as mp_vision
 # ---------------------------------------------------------------------------
 SWIPE_THRESHOLD: float = 0.12   # 화면 너비 대비 이동 비율 (0.0 ~ 1.0)
 COOLDOWN: float = 1.0            # 연속 입력 방지 쿨다운 (초)
+RESET_GRACE_FRAMES: int = 6     # 손 미감지 시 start_x를 유지할 프레임 수 (빠른 동작 대응)
 WEBCAM_INDEX: int = 0            # 웹캠 디바이스 인덱스
 WINDOW_TITLE: str = "PPT Gesture Controller (q: 종료)"
 
@@ -181,6 +182,7 @@ class SwipeDetector:
 
     def __init__(self) -> None:
         self.start_x: float | None = None  # 스와이프 측정 기준점 (매 프레임 갱신 안 함)
+        self.missing_frames: int = 0        # 연속 미감지 프레임 수
         self.last_action_time: float = 0.0
         self.hud_text: str = ""
         self.hud_color: tuple[int, int, int] = COLOR_WHITE
@@ -198,8 +200,13 @@ class SwipeDetector:
         매 프레임 갱신하면 느린 동작의 delta가 누적되지 않아 감지 불가.
         """
         if normalized_x is None:
-            self.start_x = None
+            # 빠른 동작 중 일시적 미감지를 허용하기 위해 바로 리셋하지 않음
+            self.missing_frames += 1
+            if self.missing_frames >= RESET_GRACE_FRAMES:
+                self.start_x = None
             return
+
+        self.missing_frames = 0
 
         if self.start_x is None:
             self.start_x = normalized_x
@@ -207,19 +214,11 @@ class SwipeDetector:
 
         delta = normalized_x - self.start_x
 
-        if abs(delta) >= SWIPE_THRESHOLD and self._is_cooled_down():
-            if delta < 0:
-                # 오른->왼 스와이프 -> 다음 슬라이드
-                print(f"[SWIPE] 다음 슬라이드 → (delta={delta:.3f})", flush=True)
-                _press_key("right")
-                self._record_action("-> 다음 슬라이드", COLOR_GREEN)
-            else:
-                # 왼->오른 스와이프 -> 이전 슬라이드
-                print(f"[SWIPE] 이전 슬라이드 ← (delta={delta:.3f})", flush=True)
-                _press_key("left")
-                self._record_action("<- 이전 슬라이드", COLOR_BLUE)
-
-            # 스와이프 후 기준점을 현재 위치로 초기화
+        # 오른->왼 스와이프만 인식 (다음 슬라이드)
+        if delta <= -SWIPE_THRESHOLD and self._is_cooled_down():
+            print(f"[SWIPE] 다음 슬라이드 → (delta={delta:.3f})", flush=True)
+            _press_key("right")
+            self._record_action("-> 다음 슬라이드", COLOR_GREEN)
             self.start_x = normalized_x
 
     def _record_action(self, text: str, color: tuple[int, int, int]) -> None:
@@ -284,7 +283,6 @@ def run() -> None:
     +-------------------------------------------+
     |   PPT Hand Gesture Controller             |
     |   오른->왼 스와이프 : 다음 슬라이드 (->)  |
-    |   왼->오른 스와이프 : 이전 슬라이드 (<-)  |
     |   q 키 : 종료                             |
     +-------------------------------------------+
     """))
